@@ -6,24 +6,32 @@ import {
 	type CategoryDoc,
 	type ContentDoc,
 	type ContentReleaseDoc,
+	type GalleryDoc,
 	type GameVersionDoc,
 	type LatestReleaseDoc,
 	type PackLookupDoc,
 	type PluginCardDoc,
 	type PluginDoc,
+	type ReviewDoc,
+	type ReviewStatsDoc,
 	type ServerDoc,
+	type ServerStatusDoc,
 	type SoftwareDoc,
 	toCategoryView,
 	toContentDetail,
 	toContentRelease,
 	toContentSummary,
 	toContentType,
+	toGalleryView,
 	toGameVersionView,
 	toPackLookupView,
 	toPluginDetail,
 	toPluginRelease,
 	toPluginSummary,
+	toReviewStatsView,
+	toReviewView,
 	toServerDetail,
+	toServerStatusView,
 	toServerSummary,
 	toSoftwareView,
 	toUpdateView,
@@ -71,6 +79,9 @@ const SERVER_SORTS = [
 	'saved',
 ] as const
 const SERVER_STATUSES = ['online', 'offline'] as const
+const REVIEW_SORTS = ['recent', 'rating'] as const
+const DEFAULT_REVIEW_COUNT = 20
+const MAX_REVIEW_COUNT = 50
 const UPDATE_SECTIONS = ['addons', 'resource-packs', 'plugins'] as const
 const MAX_UPDATE_ITEMS = 100
 const MAX_UPDATE_BODY_BYTES = 64 * 1024
@@ -98,10 +109,13 @@ const CONTENT_SECTIONS = [
 const QUERIES = {
 	contentBrowse: 'functions/projects/listing:browse',
 	contentCategories: 'functions/projects/categories:list',
+	contentGallery: 'functions/projects/gallery:listPublic',
 	contentGet: 'functions/projects/projects:getPublishedBySlug',
 	contentLatestRelease: 'functions/projects/versions:getLatest',
 	contentRelease: 'functions/projects/versions:getPublicByVersion',
 	contentReleases: 'functions/projects/versions:listPublic',
+	contentReviewStats: 'functions/projects/reviews:getStats',
+	contentReviews: 'functions/projects/reviews:list',
 	features: 'functions/site/settings:getFeatures',
 	gameVersions: 'functions/site/gameVersions:listActive',
 	latestReleases: 'functions/site/releases:latest',
@@ -111,7 +125,11 @@ const QUERIES = {
 	pluginGet: 'functions/plugins/catalog:getProject',
 	serverBrowse: 'functions/servers/listing:browse',
 	serverCategories: 'functions/servers/categories:list',
+	serverGallery: 'functions/servers/gallery:listPublic',
 	serverGet: 'functions/servers/servers:getPublishedBySlug',
+	serverReviewStats: 'functions/servers/reviews:getStats',
+	serverReviews: 'functions/servers/reviews:list',
+	serverStatus: 'functions/servers/status:getStatus',
 	serverSoftware: 'functions/servers/software:listEnabled',
 } as const
 
@@ -211,6 +229,16 @@ function readReference(c: Context, resource: string) {
 		throw notFound(resource)
 	}
 	return reference
+}
+
+/** `?sort=recent|rating&limit=1..50` on review lists. */
+function readReviewOptions(c: Context) {
+	const rawLimit = c.req.query('limit')
+	const limit = rawLimit === undefined ? DEFAULT_REVIEW_COUNT : Number(rawLimit)
+	if (!Number.isInteger(limit) || limit < 1 || limit > MAX_REVIEW_COUNT) {
+		throw invalidParameter('limit', `must be between 1 and ${MAX_REVIEW_COUNT}`)
+	}
+	return { limit, sortBy: readEnum(c, 'sort', REVIEW_SORTS) ?? 'recent' }
 }
 
 interface UpdateItem {
@@ -467,6 +495,34 @@ export function createCatalogRoutes(options: {
 			})
 		})
 
+		app.get(`${path}/:reference/gallery`, async (c) => {
+			const content = await getContent(readReference(c, label))
+			const items = await runQuery<GalleryDoc[]>(QUERIES.contentGallery, {
+				projectId: content._id,
+			})
+			c.header('Cache-Control', CONTENT_CACHE)
+			return c.json({ data: items.map(toGalleryView) })
+		})
+
+		app.get(`${path}/:reference/reviews`, async (c) => {
+			const options = readReviewOptions(c)
+			const content = await getContent(readReference(c, label))
+			const [reviews, stats] = await Promise.all([
+				runQuery<ReviewDoc[]>(QUERIES.contentReviews, {
+					...options,
+					projectId: content._id,
+				}),
+				runQuery<ReviewStatsDoc>(QUERIES.contentReviewStats, {
+					projectId: content._id,
+				}),
+			])
+			c.header('Cache-Control', CONTENT_CACHE)
+			return c.json({
+				data: reviews.map((review) => toReviewView(review, hubUrl)),
+				summary: toReviewStatsView(stats),
+			})
+		})
+
 		// Registered before `:version`, which would otherwise match "latest".
 		app.get(`${path}/:reference/releases/latest`, async (c) => {
 			const content = await getContent(readReference(c, label))
@@ -713,15 +769,58 @@ export function createCatalogRoutes(options: {
 		return c.json(toPage(result, (server) => toServerSummary(server, hubUrl)))
 	})
 
-	app.get('/servers/:reference', async (c) => {
+	const getServer = async (c: Context) => {
 		const server = await runQuery<ServerDoc | null>(QUERIES.serverGet, {
 			slug: readReference(c, 'Server'),
 		})
 		if (!server) {
 			throw notFound('Server')
 		}
+		return server
+	}
+
+	app.get('/servers/:reference', async (c) => {
+		const server = await getServer(c)
 		c.header('Cache-Control', LIVE_CACHE)
 		return c.json({ data: toServerDetail(server, hubUrl) })
+	})
+
+	app.get('/servers/:reference/status', async (c) => {
+		const server = await getServer(c)
+		const status = await runQuery<ServerStatusDoc | null>(
+			QUERIES.serverStatus,
+			{ serverId: server._id },
+		)
+		c.header('Cache-Control', LIVE_CACHE)
+		return c.json({ data: toServerStatusView(status) })
+	})
+
+	app.get('/servers/:reference/gallery', async (c) => {
+		const server = await getServer(c)
+		const items = await runQuery<GalleryDoc[]>(QUERIES.serverGallery, {
+			serverId: server._id,
+		})
+		c.header('Cache-Control', CONTENT_CACHE)
+		return c.json({ data: items.map(toGalleryView) })
+	})
+
+	app.get('/servers/:reference/reviews', async (c) => {
+		const options = readReviewOptions(c)
+		const server = await getServer(c)
+		const [reviews, stats] = await Promise.all([
+			runQuery<ReviewDoc[]>(QUERIES.serverReviews, {
+				...options,
+				serverId: server._id,
+			}),
+			runQuery<ReviewStatsDoc>(QUERIES.serverReviewStats, {
+				serverId: server._id,
+			}),
+		])
+		c.header('Cache-Control', CONTENT_CACHE)
+		return c.json({
+			data: reviews.map((review) => toReviewView(review, hubUrl)),
+			summary: toReviewStatsView(stats),
+		})
 	})
 
 	app.get('/server-categories', async (c) => {

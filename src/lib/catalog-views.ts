@@ -636,3 +636,125 @@ export function toSoftwareView(software: SoftwareDoc) {
 		websiteUrl: software.websiteUrl ?? null,
 	}
 }
+
+export interface GalleryDoc {
+	caption?: string
+	fileName: string
+	url: string
+}
+
+/** Screenshots, in the order the owner chose. */
+export function toGalleryView(item: GalleryDoc) {
+	return { caption: item.caption || null, url: item.url }
+}
+
+export interface ReviewDoc {
+	authorReply?: { content: string; createdAt: number }
+	content?: string
+	createdAt: number
+	helpfulCount?: number
+	isEdited?: boolean
+	rating: number
+	updatedAt?: number
+	user: {
+		displayUsername?: string
+		image?: string
+		name?: string
+		username?: string
+	} | null
+}
+
+export interface ReviewStatsDoc {
+	averageRating: number
+	distribution: Record<string, number>
+	totalReviews: number
+}
+
+/** Pictures saved inline as data URLs are too large to pass on. */
+function publicImage(image: string | undefined) {
+	return image && /^https?:\/\//.test(image) ? image : null
+}
+
+export function toReviewView(review: ReviewDoc, hubUrl: string) {
+	const { user } = review
+	return {
+		author: user
+			? {
+					displayName:
+						user.displayUsername || user.username || user.name || null,
+					imageUrl: publicImage(user.image),
+					url: user.username
+						? hubUrlFor(hubUrl, `/user/${encodeURIComponent(user.username)}`)
+						: null,
+				}
+			: null,
+		content: review.content ?? '',
+		createdAt: toTimestamp(review.createdAt),
+		edited: review.isEdited ?? false,
+		helpful: review.helpfulCount ?? 0,
+		rating: review.rating,
+		reply: review.authorReply
+			? {
+					content: review.authorReply.content,
+					createdAt: toTimestamp(review.authorReply.createdAt),
+				}
+			: null,
+	}
+}
+
+export function toReviewStatsView(stats: ReviewStatsDoc) {
+	return {
+		averageRating: stats.averageRating,
+		distribution: Object.fromEntries(
+			['1', '2', '3', '4', '5'].map((stars) => [
+				stars,
+				stats.distribution[stars] ?? 0,
+			]),
+		),
+		total: stats.totalReviews,
+	}
+}
+
+export interface ServerStatusDoc {
+	checksTotal: number
+	lastChecked: number
+	lastOnline?: number
+	latency?: number
+	maxPlayers: number
+	online: boolean
+	playerCount: number
+	uptimePercent: number
+	version?: string
+}
+
+/** The latest ping. Null fields were not reported by the server. */
+export function toServerStatusView(status: ServerStatusDoc | null) {
+	if (!status) {
+		return {
+			checkedAt: null,
+			lastOnlineAt: null,
+			latencyMs: null,
+			maxPlayers: null,
+			online: null,
+			players: 0,
+			uptimePercent: null,
+			version: null,
+		}
+	}
+	return {
+		checkedAt: toTimestamp(status.lastChecked),
+		lastOnlineAt: toTimestamp(status.lastOnline),
+		latencyMs:
+			status.online && status.latency !== undefined
+				? Math.round(status.latency)
+				: null,
+		maxPlayers: status.online ? status.maxPlayers : null,
+		online: status.online,
+		players: status.online ? status.playerCount : 0,
+		uptimePercent:
+			status.checksTotal > 0
+				? Math.round(status.uptimePercent * 10) / 10
+				: null,
+		version: status.version ?? null,
+	}
+}

@@ -1548,3 +1548,168 @@ describe('catalog /packs/lookup', () => {
 		expect(calls).toEqual([])
 	})
 })
+
+describe('catalog gallery, reviews and status', () => {
+	const review = {
+		_id: 'rev1',
+		authorReply: { content: 'Thanks!', createdAt: Date.UTC(2026, 10, 2) },
+		content: 'Great',
+		createdAt: Date.UTC(2026, 10, 1),
+		helpfulCount: 3,
+		isEdited: false,
+		rating: 5,
+		updatedAt: Date.UTC(2026, 10, 1),
+		user: {
+			displayUsername: 'Steve',
+			image: 'data:image/png;base64,AAAA',
+			name: SECRET,
+			username: 'steve',
+		},
+	}
+	const stats = {
+		averageRating: 4.5,
+		distribution: { 1: 0, 2: 0, 3: 0, 4: 1, 5: 1 },
+		totalReviews: 2,
+	}
+
+	test('lists a pack gallery for its own section only', async () => {
+		const { app, calls } = createRoutes({
+			'functions/projects/projects:getPublishedBySlug': addon,
+			'functions/projects/gallery:listPublic': [
+				{ _id: 'g1', caption: '', fileName: SECRET, url: 'https://cdn/1.png' },
+				{
+					_id: 'g2',
+					caption: 'Night',
+					fileName: SECRET,
+					url: 'https://cdn/2.png',
+				},
+			],
+		})
+		const { body } = await getJson(app, '/addons/addon1/gallery')
+		expect(body).toEqual({
+			data: [
+				{ caption: null, url: 'https://cdn/1.png' },
+				{ caption: 'Night', url: 'https://cdn/2.png' },
+			],
+		})
+		expect(calls[1]).toEqual({
+			args: { projectId: 'addon1' },
+			path: 'functions/projects/gallery:listPublic',
+		})
+		const { response } = await getJson(app, '/resource-packs/addon1/gallery')
+		expect(response.status).toBe(404)
+	})
+
+	test('lists reviews with a summary and no private fields', async () => {
+		const { app, calls } = createRoutes({
+			'functions/projects/projects:getPublishedBySlug': addon,
+			'functions/projects/reviews:list': [review],
+			'functions/projects/reviews:getStats': stats,
+		})
+		const { body } = await getJson(
+			app,
+			'/addons/addon1/reviews?sort=rating&limit=5',
+		)
+		expect(body).toEqual({
+			data: [
+				{
+					author: {
+						displayName: 'Steve',
+						imageUrl: null,
+						url: `${HUB_URL}/user/steve`,
+					},
+					content: 'Great',
+					createdAt: '2026-11-01T00:00:00.000Z',
+					edited: false,
+					helpful: 3,
+					rating: 5,
+					reply: { content: 'Thanks!', createdAt: '2026-11-02T00:00:00.000Z' },
+				},
+			],
+			summary: {
+				averageRating: 4.5,
+				distribution: { 1: 0, 2: 0, 3: 0, 4: 1, 5: 1 },
+				total: 2,
+			},
+		})
+		expect(JSON.stringify(body)).not.toContain(SECRET)
+		expect(
+			calls.find((call) => call.path.endsWith('reviews:list'))?.args,
+		).toEqual({
+			limit: 5,
+			projectId: 'addon1',
+			sortBy: 'rating',
+		})
+	})
+
+	test('rejects bad review options before querying', async () => {
+		const { app, calls } = createRoutes({})
+		for (const query of ['limit=0', 'limit=51', 'sort=best']) {
+			const { response } = await getJson(app, `/servers/srv1/reviews?${query}`)
+			expect(response.status).toBe(400)
+		}
+		expect(calls).toEqual([])
+	})
+
+	test('serves server status, gallery and reviews', async () => {
+		const { app } = createRoutes({
+			'functions/servers/servers:getPublishedBySlug': server,
+			'functions/servers/status:getStatus': {
+				checksTotal: 10,
+				lastChecked: Date.UTC(2026, 10, 1),
+				latency: 41.6,
+				maxPlayers: 100,
+				online: true,
+				playerCount: 12,
+				uptimePercent: 99.44,
+				version: '1.21.50',
+			},
+			'functions/servers/gallery:listPublic': [],
+			'functions/servers/reviews:list': [],
+			'functions/servers/reviews:getStats': {
+				averageRating: 0,
+				distribution: {},
+				totalReviews: 0,
+			},
+		})
+		const status = await getJson(app, '/servers/srv1/status')
+		expect(status.body.data).toEqual({
+			checkedAt: '2026-11-01T00:00:00.000Z',
+			lastOnlineAt: null,
+			latencyMs: 42,
+			maxPlayers: 100,
+			online: true,
+			players: 12,
+			uptimePercent: 99.4,
+			version: '1.21.50',
+		})
+		expect((await getJson(app, '/servers/srv1/gallery')).body).toEqual({
+			data: [],
+		})
+		expect((await getJson(app, '/servers/srv1/reviews')).body.summary).toEqual({
+			averageRating: 0,
+			distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 },
+			total: 0,
+		})
+	})
+
+	test('reports a server that was never checked', async () => {
+		const { app } = createRoutes({
+			'functions/servers/servers:getPublishedBySlug': server,
+			'functions/servers/status:getStatus': null,
+		})
+		const { body } = await getJson(app, '/servers/srv1/status')
+		expect(body.data.online).toBeNull()
+		expect(body.data.players).toBe(0)
+	})
+
+	test('answers 404 for unknown servers', async () => {
+		const { app } = createRoutes({
+			'functions/servers/servers:getPublishedBySlug': null,
+		})
+		for (const tail of ['status', 'gallery', 'reviews']) {
+			const { response } = await getJson(app, `/servers/nope/${tail}`)
+			expect(response.status).toBe(404)
+		}
+	})
+})

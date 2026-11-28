@@ -86,6 +86,9 @@ function reference(description: string): Schema {
 }
 
 const contentReference = reference('The `id` (preferred) or current `slug`.')
+const serverReference = reference(
+	'The `id` (preferred), address or current `slug`.',
+)
 const versionPath: Schema = {
 	description: 'A version string, or `latest` for the newest release.',
 	in: 'path',
@@ -168,6 +171,15 @@ function downloadRoute() {
 const LIST_ERRORS = ['400', '429', '503']
 const ITEM_ERRORS = ['404', '429', '503']
 
+const reviewParameters = [
+	enumeration('sort', 'Defaults to recent.', ['recent', 'rating']),
+	parameter('limit', 'How many reviews, 1 to 50. Defaults to 20.', integer),
+]
+const reviewsBody = object({
+	data: arrayOf(ref('Review')),
+	summary: ref('ReviewSummary'),
+})
+
 /** The endpoints add-ons and resource packs have in common. */
 function contentPaths(
 	path: string,
@@ -208,6 +220,18 @@ function contentPaths(
 			dataOf(ref('ContentRelease')),
 			[contentReference, versionPath],
 			ITEM_ERRORS,
+		),
+		[`${path}/{reference}/gallery`]: get(
+			`A ${name}'s screenshots, in the creator's order`,
+			listOf(ref('GalleryImage')),
+			[contentReference],
+			ITEM_ERRORS,
+		),
+		[`${path}/{reference}/reviews`]: get(
+			`A ${name}'s reviews and rating summary`,
+			reviewsBody,
+			[contentReference, ...reviewParameters],
+			['400', ...ITEM_ERRORS],
 		),
 	}
 }
@@ -500,6 +524,59 @@ export const catalogOpenApiDocument = {
 					message: string,
 				}),
 			}),
+			GalleryImage: object({ caption: nullableString, url: string }),
+			Review: object({
+				author: {
+					oneOf: [
+						{ type: 'null' },
+						object({
+							displayName: nullableString,
+							imageUrl: nullableString,
+							url: {
+								description: 'Profile on BedrockNexus.',
+								type: ['string', 'null'],
+							},
+						}),
+					],
+				},
+				content: string,
+				createdAt: timestamp,
+				edited: { type: 'boolean' },
+				helpful: integer,
+				rating: { maximum: 5, minimum: 1, type: 'integer' },
+				reply: {
+					description: "The creator's or owner's reply.",
+					oneOf: [
+						{ type: 'null' },
+						object({ content: string, createdAt: timestamp }),
+					],
+				},
+			}),
+			ReviewSummary: object({
+				averageRating: number,
+				distribution: {
+					additionalProperties: integer,
+					description: 'Reviews per star rating, keyed "1" to "5".',
+					type: 'object',
+				},
+				total: integer,
+			}),
+			ServerStatus: object({
+				checkedAt: timestamp,
+				lastOnlineAt: timestamp,
+				latencyMs: nullableInteger,
+				maxPlayers: nullableInteger,
+				online: {
+					description: 'Null until the first check.',
+					type: ['boolean', 'null'],
+				},
+				players: integer,
+				uptimePercent: {
+					description: 'Share of recent checks that found it online.',
+					type: ['number', 'null'],
+				},
+				version: nullableString,
+			}),
 			Owner: object({
 				displayName: nullableString,
 				imageUrl: nullableString,
@@ -750,8 +827,26 @@ export const catalogOpenApiDocument = {
 		'/v1/servers/{reference}': get(
 			'A published server, with its latest status',
 			dataOf(ref('ServerDetail')),
-			[reference('The `id` (preferred), address or current `slug`.')],
+			[serverReference],
 			ITEM_ERRORS,
+		),
+		'/v1/servers/{reference}/status': get(
+			"A server's latest ping",
+			dataOf(ref('ServerStatus')),
+			[serverReference],
+			ITEM_ERRORS,
+		),
+		'/v1/servers/{reference}/gallery': get(
+			"A server's screenshots, in the owner's order",
+			listOf(ref('GalleryImage')),
+			[serverReference],
+			ITEM_ERRORS,
+		),
+		'/v1/servers/{reference}/reviews': get(
+			"A server's reviews and rating summary",
+			reviewsBody,
+			[serverReference, ...reviewParameters],
+			['400', ...ITEM_ERRORS],
 		),
 	},
 } as const
