@@ -8,10 +8,12 @@ import type { AppConfig } from './config'
 import { loadAppConfig } from './config'
 import { createConvexMutation } from './lib/convex-mutation'
 import { createConvexQuery } from './lib/convex-query'
+import { createConvexUserCall } from './lib/convex-user'
 import { downloadClientKey } from './lib/download-client'
 import { hasValidApiKey } from './middleware/api-key'
 import { concurrencyLimit } from './middleware/concurrency-limit'
 import { createCatalogRoutes } from './routes/catalog'
+import { createMeRoutes } from './routes/me'
 import minecraft from './routes/minecraft'
 import { createServerVerificationRoutes } from './routes/server-verify'
 
@@ -117,6 +119,16 @@ export function createApp(config: AppConfig = loadAppConfig()) {
 
 	app.route('/minecraft', minecraft)
 	app.route('/server-verify', createServerVerificationRoutes(config.apiKey))
+	// Registered before the catalog, whose catch-all would answer /v1/me.
+	app.route(
+		'/v1/me',
+		createMeRoutes({
+			call: config.convexUrl
+				? createConvexUserCall(config.convexUrl)
+				: undefined,
+			hubUrl: config.hubUrl,
+		}),
+	)
 	app.route(
 		'/v1',
 		createCatalogRoutes({
