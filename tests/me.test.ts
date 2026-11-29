@@ -191,3 +191,212 @@ describe('/v1/me', () => {
 		expect(response.status).toBe(503)
 	})
 })
+
+describe('/v1/me/friends', () => {
+	const sam = {
+		displayName: 'Sam',
+		imageUrl: null,
+		userId: 'user2',
+		username: 'sam',
+	}
+
+	test('lists friends with status, as ISO dates and profile links', async () => {
+		const { calls, request } = setup(() => [
+			{
+				since: Date.UTC(2026, 10, 1),
+				status: {
+					lastOnlineAt: null,
+					online: true,
+					playing: true,
+					server: {
+						host: 'play.example.com',
+						iconUrl: null,
+						id: 'server1',
+						name: 'Example',
+						port: 19132,
+					},
+				},
+				user: sam,
+			},
+		])
+		const response = await request('/friends')
+		expect(response.status).toBe(200)
+		expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+		expect(await response.json()).toEqual({
+			data: [
+				{
+					since: '2026-11-01T00:00:00.000Z',
+					status: {
+						lastOnlineAt: null,
+						online: true,
+						playing: true,
+						server: {
+							address: { host: 'play.example.com', port: 19132 },
+							iconUrl: null,
+							id: 'server1',
+							name: 'Example',
+						},
+					},
+					user: {
+						displayName: 'Sam',
+						id: 'user2',
+						imageUrl: null,
+						url: 'https://hub.example.test/user/sam',
+						username: 'sam',
+					},
+				},
+			],
+		})
+		expect(calls[0]).toMatchObject({
+			kind: 'query',
+			path: 'functions/social/friends:listWithStatus',
+			token: TOKEN,
+		})
+	})
+
+	test('sends a request by username', async () => {
+		const { calls, request } = setup(() => ({ status: 'sent', user: sam }))
+		const response = await request('/friends/requests', {
+			body: JSON.stringify({ username: 'sam' }),
+			headers: { 'Content-Type': 'application/json' },
+			method: 'POST',
+		})
+		expect(response.status).toBe(200)
+		expect((await response.json()).data.status).toBe('sent')
+		expect(calls[0]).toMatchObject({
+			args: { username: 'sam' },
+			kind: 'mutation',
+			path: 'functions/social/friends:sendRequest',
+		})
+	})
+
+	test('refuses bad bodies before calling Convex', async () => {
+		const { calls, request } = setup(() => null)
+		const post = (body: string) =>
+			request('/friends/requests', { body, method: 'POST' })
+		expect((await post('not json')).status).toBe(400)
+		expect((await post('[]')).status).toBe(400)
+		expect((await post('{}')).status).toBe(400)
+		expect(
+			(await post(JSON.stringify({ username: 'x'.repeat(65) }))).status,
+		).toBe(400)
+		expect((await post('x'.repeat(5000))).status).toBe(413)
+		const beat = (body: unknown) =>
+			request('/presence', { body: JSON.stringify(body), method: 'PUT' })
+		expect((await beat({ sessionId: 'short', playing: true })).status).toBe(400)
+		expect((await beat({ sessionId: 'session-one' })).status).toBe(400)
+		expect(
+			(await beat({ sessionId: 'session-one', playing: true, serverId: 5 }))
+				.status,
+		).toBe(400)
+		expect(
+			(await request('/friends/bad%20id', { method: 'DELETE' })).status,
+		).toBe(404)
+		expect(calls).toHaveLength(0)
+	})
+
+	test('routes each change to its function', async () => {
+		const { calls, request } = setup(() => null)
+		const cases = [
+			['POST', '/friends/requests/user2/accept', 'acceptRequest', 'friends'],
+			['POST', '/friends/requests/user2/decline', 'declineRequest', 'declined'],
+			['DELETE', '/friends/requests/user2', 'cancelRequest', 'cancelled'],
+			['DELETE', '/friends/user2', 'removeFriend', 'removed'],
+			['PUT', '/blocks/user2', 'block', 'blocked'],
+			['DELETE', '/blocks/user2', 'unblock', 'unblocked'],
+		] as const
+		for (const [method, path, fn, status] of cases) {
+			const response = await request(path, { method })
+			expect(response.status).toBe(200)
+			expect(await response.json()).toEqual({ data: { status } })
+			expect(calls.at(-1)).toMatchObject({
+				args: { userId: 'user2' },
+				kind: 'mutation',
+				path: `functions/social/friends:${fn}`,
+			})
+		}
+	})
+
+	test('beats and disconnects presence', async () => {
+		const { calls, request } = setup(({ path }) =>
+			path.endsWith(':heartbeat')
+				? { intervalMs: 60000, sessionToken: 'token1' }
+				: null,
+		)
+		const beat = await request('/presence', {
+			body: JSON.stringify({
+				playing: true,
+				serverId: 'server1',
+				sessionId: 'session-one',
+			}),
+			method: 'PUT',
+		})
+		expect(await beat.json()).toEqual({
+			data: { intervalMs: 60000, sessionToken: 'token1' },
+		})
+		expect(calls[0]?.args).toEqual({
+			playing: true,
+			serverId: 'server1',
+			sessionId: 'session-one',
+		})
+		const gone = await request('/presence/disconnect', {
+			body: JSON.stringify({ sessionToken: 'token1' }),
+			method: 'POST',
+		})
+		expect(gone.status).toBe(200)
+		expect(calls[1]?.path).toBe('functions/social/friends:disconnect')
+	})
+
+	test('updates settings, passing only what was sent', async () => {
+		const { calls, request } = setup(() => ({
+			appearOffline: true,
+			shareServer: true,
+		}))
+		const response = await request('/friends/settings', {
+			body: JSON.stringify({ appearOffline: true }),
+			method: 'PUT',
+		})
+		expect((await response.json()).data.appearOffline).toBe(true)
+		expect(calls[0]?.args).toEqual({
+			appearOffline: true,
+			shareServer: undefined,
+		})
+		const bad = await request('/friends/settings', {
+			body: JSON.stringify({ shareServer: 'yes' }),
+			method: 'PUT',
+		})
+		expect(bad.status).toBe(400)
+	})
+
+	test('passes on refusals with their message', async () => {
+		const { request } = setup(() => {
+			throw new ConvexUserError(
+				{ code: 'INVALID_REQUEST', message: "You can't add yourself." },
+				'refused',
+			)
+		})
+		const response = await request('/friends/requests', {
+			body: JSON.stringify({ username: 'me' }),
+			method: 'POST',
+		})
+		expect(response.status).toBe(400)
+		expect(await response.json()).toEqual({
+			error: { code: 'INVALID_REQUEST', message: "You can't add yourself." },
+		})
+
+		const missing = setup(() => {
+			throw new ConvexUserError(
+				{ code: 'NOT_FOUND', message: 'No one has that username.' },
+				'gone',
+			)
+		})
+		const notFound = await missing.request('/friends/requests', {
+			body: JSON.stringify({ username: 'nobody' }),
+			method: 'POST',
+		})
+		expect(notFound.status).toBe(404)
+		expect((await notFound.json()).error.message).toBe(
+			'No one has that username.',
+		)
+	})
+})

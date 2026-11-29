@@ -9,10 +9,10 @@ import {
 } from '../lib/convex-user'
 
 /**
- * Signed-in routes for the desktop app (BedrockNexus/app): who is signed in
- * and their library. The app sends a short-lived Convex token from the Hub
- * as `Authorization: Bearer`, and every call runs in Convex as that user, so
- * nothing here decides who may see what.
+ * Signed-in routes for the desktop app (BedrockNexus/app): who is signed in,
+ * their library and their friends. The app sends a short-lived Convex token
+ * from the Hub as `Authorization: Bearer`, and every call runs in Convex as
+ * that user, so nothing here decides who may see what.
  */
 
 const SECTIONS = ['addons', 'resource-packs', 'servers', 'plugins'] as const
@@ -30,6 +30,65 @@ const FUNCTIONS = {
 	setSaved: 'functions/social/appLibrary:setSaved',
 	viewer: 'functions/social/appLibrary:viewer',
 } as const
+
+const FRIENDS = {
+	acceptRequest: 'functions/social/friends:acceptRequest',
+	block: 'functions/social/friends:block',
+	cancelRequest: 'functions/social/friends:cancelRequest',
+	declineRequest: 'functions/social/friends:declineRequest',
+	disconnect: 'functions/social/friends:disconnect',
+	getSettings: 'functions/social/friends:getSettings',
+	heartbeat: 'functions/social/friends:heartbeat',
+	listBlocked: 'functions/social/friends:listBlocked',
+	listRequests: 'functions/social/friends:listRequests',
+	listWithStatus: 'functions/social/friends:listWithStatus',
+	removeFriend: 'functions/social/friends:removeFriend',
+	sendRequest: 'functions/social/friends:sendRequest',
+	unblock: 'functions/social/friends:unblock',
+	updateSettings: 'functions/social/friends:updateSettings',
+} as const
+
+const USER_ID = /^[A-Za-z0-9_-]{1,64}$/
+const SESSION_ID = /^[A-Za-z0-9_-]{8,64}$/
+const MAX_BODY_BYTES = 4096
+const MAX_USERNAME_LENGTH = 64
+const MAX_SESSION_TOKEN_LENGTH = 256
+
+interface FriendUserDoc {
+	displayName: string
+	imageUrl: string | null
+	userId: string
+	username: string
+}
+
+interface FriendServerDoc {
+	host: string
+	iconUrl: string | null
+	id: string
+	name: string
+	port: number
+}
+
+interface FriendDoc {
+	since: number
+	status: {
+		lastOnlineAt: number | null
+		online: boolean
+		playing: boolean
+		server: FriendServerDoc | null
+	}
+	user: FriendUserDoc
+}
+
+interface PendingDoc {
+	createdAt: number
+	user: FriendUserDoc
+}
+
+interface FriendSettingsDoc {
+	appearOffline: boolean
+	shareServer: boolean
+}
 
 interface ViewerDoc {
 	id: string
@@ -56,7 +115,7 @@ interface LibraryPage {
 
 class MeError extends Error {
 	constructor(
-		readonly status: 400 | 401 | 404 | 503,
+		readonly status: 400 | 401 | 404 | 413 | 503,
 		readonly code: string,
 		message: string,
 	) {
@@ -101,6 +160,90 @@ function readPagination(c: Context) {
 		throw new MeError(400, 'INVALID_PARAMETER', 'cursor: is not valid')
 	}
 	return { cursor, limit }
+}
+
+function readUserId(c: Context) {
+	const userId = c.req.param('userId') ?? ''
+	if (!USER_ID.test(userId)) {
+		throw new MeError(404, 'NOT_FOUND', 'No one has that account.')
+	}
+	return userId
+}
+
+/** A small JSON object body; anything else is a 400. */
+async function readBody(c: Context): Promise<Record<string, unknown>> {
+	const text = await c.req.text()
+	if (text.length > MAX_BODY_BYTES) {
+		throw new MeError(413, 'PAYLOAD_TOO_LARGE', 'Request body is too large')
+	}
+	let body: unknown
+	try {
+		body = JSON.parse(text)
+	} catch {
+		throw new MeError(400, 'INVALID_BODY', 'Request body must be JSON')
+	}
+	if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+		throw new MeError(400, 'INVALID_BODY', 'Request body must be a JSON object')
+	}
+	return body as Record<string, unknown>
+}
+
+function invalid(message: string) {
+	return new MeError(400, 'INVALID_PARAMETER', message)
+}
+
+function optionalBoolean(body: Record<string, unknown>, key: string) {
+	const value = body[key]
+	if (value === undefined) {
+		return undefined
+	}
+	if (typeof value !== 'boolean') {
+		throw invalid(`${key}: must be a boolean`)
+	}
+	return value
+}
+
+const iso = (time: number) => new Date(time).toISOString()
+
+function toFriendUser(user: FriendUserDoc, hubUrl: string) {
+	return {
+		displayName: user.displayName,
+		id: user.userId,
+		imageUrl: user.imageUrl,
+		url: new URL(
+			`/user/${encodeURIComponent(user.username)}`,
+			hubUrl,
+		).toString(),
+		username: user.username,
+	}
+}
+
+function toFriend(friend: FriendDoc, hubUrl: string) {
+	const { lastOnlineAt, online, playing, server } = friend.status
+	return {
+		since: iso(friend.since),
+		status: {
+			lastOnlineAt: lastOnlineAt === null ? null : iso(lastOnlineAt),
+			online,
+			playing,
+			server: server
+				? {
+						address: { host: server.host, port: server.port },
+						iconUrl: server.iconUrl,
+						id: server.id,
+						name: server.name,
+					}
+				: null,
+		},
+		user: toFriendUser(friend.user, hubUrl),
+	}
+}
+
+function toPending(pending: PendingDoc, hubUrl: string) {
+	return {
+		createdAt: iso(pending.createdAt),
+		user: toFriendUser(pending.user, hubUrl),
+	}
 }
 
 function toLibraryItem(item: LibraryItemDoc) {
@@ -215,6 +358,151 @@ export function createMeRoutes(options: {
 	app.put('/library/:section/:id', noBody, setSaved(true))
 	app.delete('/library/:section/:id', noBody, setSaved(false))
 
+	// --- Friends ---------------------------------------------------------------
+
+	app.get('/friends', async (c) => {
+		const friends = await run<FriendDoc[]>(
+			c,
+			'query',
+			FRIENDS.listWithStatus,
+			{},
+		)
+		return c.json({ data: friends.map((friend) => toFriend(friend, hubUrl)) })
+	})
+
+	app.get('/friends/requests', async (c) => {
+		const requests = await run<{
+			incoming: PendingDoc[]
+			outgoing: PendingDoc[]
+		}>(c, 'query', FRIENDS.listRequests, {})
+		return c.json({
+			data: {
+				incoming: requests.incoming.map((entry) => toPending(entry, hubUrl)),
+				outgoing: requests.outgoing.map((entry) => toPending(entry, hubUrl)),
+			},
+		})
+	})
+
+	app.post('/friends/requests', async (c) => {
+		const { username } = await readBody(c)
+		if (
+			typeof username !== 'string' ||
+			!username.trim() ||
+			username.length > MAX_USERNAME_LENGTH
+		) {
+			throw invalid('username: is required')
+		}
+		const result = await run<{
+			status: 'sent' | 'accepted' | 'friends'
+			user: FriendUserDoc
+		}>(c, 'mutation', FRIENDS.sendRequest, { username })
+		return c.json({
+			data: { status: result.status, user: toFriendUser(result.user, hubUrl) },
+		})
+	})
+
+	/** A change about one person, answered with what it did. */
+	const userAction = (path: string, status: string) => async (c: Context) => {
+		const userId = readUserId(c)
+		await run<null>(c, 'mutation', path, { userId })
+		return c.json({ data: { status } })
+	}
+	app.post(
+		'/friends/requests/:userId/accept',
+		noBody,
+		userAction(FRIENDS.acceptRequest, 'friends'),
+	)
+	app.post(
+		'/friends/requests/:userId/decline',
+		noBody,
+		userAction(FRIENDS.declineRequest, 'declined'),
+	)
+	app.delete(
+		'/friends/requests/:userId',
+		noBody,
+		userAction(FRIENDS.cancelRequest, 'cancelled'),
+	)
+
+	app.get('/friends/settings', async (c) => {
+		const settings = await run<FriendSettingsDoc>(
+			c,
+			'query',
+			FRIENDS.getSettings,
+			{},
+		)
+		return c.json({ data: settings })
+	})
+
+	app.put('/friends/settings', async (c) => {
+		const body = await readBody(c)
+		const settings = await run<FriendSettingsDoc>(
+			c,
+			'mutation',
+			FRIENDS.updateSettings,
+			{
+				appearOffline: optionalBoolean(body, 'appearOffline'),
+				shareServer: optionalBoolean(body, 'shareServer'),
+			},
+		)
+		return c.json({ data: settings })
+	})
+
+	app.delete(
+		'/friends/:userId',
+		noBody,
+		userAction(FRIENDS.removeFriend, 'removed'),
+	)
+
+	app.get('/blocks', async (c) => {
+		const blocked = await run<PendingDoc[]>(c, 'query', FRIENDS.listBlocked, {})
+		return c.json({ data: blocked.map((entry) => toPending(entry, hubUrl)) })
+	})
+	app.put('/blocks/:userId', noBody, userAction(FRIENDS.block, 'blocked'))
+	app.delete(
+		'/blocks/:userId',
+		noBody,
+		userAction(FRIENDS.unblock, 'unblocked'),
+	)
+
+	// The app's keepalive: once a minute, and when the game starts, stops or
+	// joins a server from the app.
+	app.put('/presence', async (c) => {
+		const { playing, serverId, sessionId } = await readBody(c)
+		if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) {
+			throw invalid('sessionId: must be 8 to 64 letters, digits, - or _')
+		}
+		if (typeof playing !== 'boolean') {
+			throw invalid('playing: must be a boolean')
+		}
+		if (
+			serverId !== undefined &&
+			serverId !== null &&
+			(typeof serverId !== 'string' || serverId.length > MAX_ID_LENGTH)
+		) {
+			throw invalid('serverId: is not valid')
+		}
+		const result = await run<{ intervalMs: number; sessionToken: string }>(
+			c,
+			'mutation',
+			FRIENDS.heartbeat,
+			{ playing, serverId: serverId ?? null, sessionId },
+		)
+		return c.json({ data: result })
+	})
+
+	app.post('/presence/disconnect', async (c) => {
+		const { sessionToken } = await readBody(c)
+		if (
+			typeof sessionToken !== 'string' ||
+			!sessionToken ||
+			sessionToken.length > MAX_SESSION_TOKEN_LENGTH
+		) {
+			throw invalid('sessionToken: is required')
+		}
+		await run<null>(c, 'mutation', FRIENDS.disconnect, { sessionToken })
+		return c.json({ data: { status: 'offline' } })
+	})
+
 	app.all('*', () => {
 		throw new MeError(404, 'NOT_FOUND', 'Endpoint not found')
 	})
@@ -253,8 +541,20 @@ export function createMeRoutes(options: {
 			}
 			if (data.code === 'NOT_FOUND') {
 				return c.json(
-					{ error: { code: 'NOT_FOUND', message: 'Item not found' } },
+					{
+						error: {
+							code: 'NOT_FOUND',
+							message: data.message ?? 'Item not found',
+						},
+					},
 					404,
+				)
+			}
+			// Refused for a reason the person can act on (friends).
+			if (data.code === 'INVALID_REQUEST' && data.message) {
+				return c.json(
+					{ error: { code: 'INVALID_REQUEST', message: data.message } },
+					400,
 				)
 			}
 		}
