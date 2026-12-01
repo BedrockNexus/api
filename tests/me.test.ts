@@ -205,6 +205,7 @@ describe('/v1/me/friends', () => {
 			{
 				since: Date.UTC(2026, 10, 1),
 				status: {
+					game: { edition: 'release', version: '1.26.65' },
 					lastOnlineAt: null,
 					online: true,
 					playing: true,
@@ -227,6 +228,7 @@ describe('/v1/me/friends', () => {
 				{
 					since: '2026-11-01T00:00:00.000Z',
 					status: {
+						game: { edition: 'release', version: '1.26.65' },
 						lastOnlineAt: null,
 						online: true,
 						playing: true,
@@ -290,6 +292,24 @@ describe('/v1/me/friends', () => {
 				.status,
 		).toBe(400)
 		expect(
+			(
+				await beat({
+					sessionId: 'session-one',
+					playing: true,
+					game: { edition: 'beta', version: '1.26.65' },
+				})
+			).status,
+		).toBe(400)
+		expect(
+			(
+				await beat({
+					sessionId: 'session-one',
+					playing: true,
+					game: { edition: 'release', version: 'latest' },
+				})
+			).status,
+		).toBe(400)
+		expect(
 			(await request('/friends/bad%20id', { method: 'DELETE' })).status,
 		).toBe(404)
 		expect(calls).toHaveLength(0)
@@ -325,6 +345,7 @@ describe('/v1/me/friends', () => {
 		)
 		const beat = await request('/presence', {
 			body: JSON.stringify({
+				game: { edition: 'preview', version: '1.26.70.22' },
 				playing: true,
 				serverId: 'server1',
 				sessionId: 'session-one',
@@ -335,6 +356,7 @@ describe('/v1/me/friends', () => {
 			data: { intervalMs: 60000, sessionToken: 'token1' },
 		})
 		expect(calls[0]?.args).toEqual({
+			game: { edition: 'preview', version: '1.26.70.22' },
 			playing: true,
 			serverId: 'server1',
 			sessionId: 'session-one',

@@ -50,6 +50,8 @@ const FRIENDS = {
 
 const USER_ID = /^[A-Za-z0-9_-]{1,64}$/
 const SESSION_ID = /^[A-Za-z0-9_-]{8,64}$/
+// Bedrock version numbers such as 1.26.65 or 1.26.70.22.
+const GAME_VERSION = /^\d{1,3}(\.\d{1,5}){1,3}$/
 const MAX_BODY_BYTES = 4096
 const MAX_USERNAME_LENGTH = 64
 const MAX_SESSION_TOKEN_LENGTH = 256
@@ -69,9 +71,15 @@ interface FriendServerDoc {
 	port: number
 }
 
+interface GameVersionDoc {
+	edition: 'release' | 'preview'
+	version: string
+}
+
 interface FriendDoc {
 	since: number
 	status: {
+		game: GameVersionDoc | null
 		lastOnlineAt: number | null
 		online: boolean
 		playing: boolean
@@ -218,11 +226,28 @@ function toFriendUser(user: FriendUserDoc, hubUrl: string) {
 	}
 }
 
+/** The game version the app reports; optional, and null when not playing. */
+function readGame(value: unknown): GameVersionDoc | null {
+	if (value === undefined || value === null) {
+		return null
+	}
+	const { edition, version } = value as Record<string, unknown>
+	if (
+		(edition !== 'release' && edition !== 'preview') ||
+		typeof version !== 'string' ||
+		!GAME_VERSION.test(version)
+	) {
+		throw invalid('game: must be { edition: release | preview, version }')
+	}
+	return { edition, version }
+}
+
 function toFriend(friend: FriendDoc, hubUrl: string) {
-	const { lastOnlineAt, online, playing, server } = friend.status
+	const { game, lastOnlineAt, online, playing, server } = friend.status
 	return {
 		since: iso(friend.since),
 		status: {
+			game: game ? { edition: game.edition, version: game.version } : null,
 			lastOnlineAt: lastOnlineAt === null ? null : iso(lastOnlineAt),
 			online,
 			playing,
@@ -467,7 +492,7 @@ export function createMeRoutes(options: {
 	// The app's keepalive: once a minute, and when the game starts, stops or
 	// joins a server from the app.
 	app.put('/presence', async (c) => {
-		const { playing, serverId, sessionId } = await readBody(c)
+		const { game, playing, serverId, sessionId } = await readBody(c)
 		if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) {
 			throw invalid('sessionId: must be 8 to 64 letters, digits, - or _')
 		}
@@ -485,7 +510,7 @@ export function createMeRoutes(options: {
 			c,
 			'mutation',
 			FRIENDS.heartbeat,
-			{ playing, serverId: serverId ?? null, sessionId },
+			{ game: readGame(game), playing, serverId: serverId ?? null, sessionId },
 		)
 		return c.json({ data: result })
 	})
