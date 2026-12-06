@@ -27,6 +27,8 @@ jobs:
       push: true
       target: runner
       test-target: test
+      build-args: |
+        SENTRY_RELEASE=${{ github.sha }}
 
   # After the API, so the validator is only published once the tests pass.
   validator:
@@ -36,3 +38,5 @@ jobs:
       push: true
       target: validator
       image-name: ghcr.io/bedrocknexus/api-validator
+      build-args: |
+        SENTRY_RELEASE=${{ github.sha }}

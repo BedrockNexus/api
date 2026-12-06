@@ -35,6 +35,10 @@ ENV PORT=3001
 COPY --from=deps /app/node_modules ./node_modules
 COPY --chown=hono:coolify . .
 
+# The commit the image was built from; Sentry groups errors by this release.
+ARG SENTRY_RELEASE
+ENV SENTRY_RELEASE=${SENTRY_RELEASE}
+
 USER hono
 
 EXPOSE 3001
@@ -42,10 +46,10 @@ EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:3001/health || exit 1
 
-CMD ["bun", "--bun", "run", "src/index.ts"]
+CMD ["bun", "--bun", "run", "--preload", "./src/instrument.ts", "src/index.ts"]
 
 # The artifact validator: the same code and dependencies, started as the
 # worker. Built as its own image (ghcr.io/bedrocknexus/api-validator).
 FROM runner AS validator
 
-CMD ["bun", "--bun", "run", "src/worker.ts"]
+CMD ["bun", "--bun", "run", "--preload", "./src/instrument.ts", "src/worker.ts"]

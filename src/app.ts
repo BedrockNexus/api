@@ -1,4 +1,5 @@
 import { isIP } from 'node:net'
+import { honoMiddleware } from '@sentry/bun'
 import type { Context } from 'hono'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
@@ -71,6 +72,9 @@ export function createApp(config: AppConfig = loadAppConfig()) {
 		windowMs: 60_000,
 	})
 
+	// Route names, request spans and error capture for Sentry. Bun has no
+	// runtime hook, so Hono is instrumented by hand; first, so it sees all.
+	app.use(honoMiddleware(app))
 	app.use('*', logger())
 	// The catalog is read-only public data without credentials, so any site may
 	// read it. Registered first because the general policy answers preflights.

@@ -319,6 +319,8 @@ Do not expose the validator endpoint through the public status API service.
 | `MAX_CONCURRENT_STATUS_CHECKS` | Simultaneous status checks per instance | `25` |
 | `MAX_QUEUED_STATUS_CHECKS` | Status requests with the API key that may wait for a free slot; public requests are rejected instead | `1000` |
 | `ARTIFACT_ALLOWED_HOSTS` | Exact comma-separated R2 hosts accepted by the validator worker | none |
+| `SENTRY_DSN` | Sentry project DSN for the API and the validator; nothing is sent without it | none |
+| `SENTRY_ENVIRONMENT` | Sentry environment name | `NODE_ENV` |
 
 Rate limits use an in-memory store per API instance. Use a shared store before horizontally scaling the API.
 
