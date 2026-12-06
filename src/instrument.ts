@@ -10,6 +10,9 @@ init({
 	dsn: process.env.SENTRY_DSN,
 	environment:
 		process.env.SENTRY_ENVIRONMENT ?? process.env.NODE_ENV ?? 'development',
+	// No IP addresses, user details or cookies (see the Hub privacy policy);
+	// the project also has IP storage turned off in Sentry.
+	dataCollection: { userInfo: false, cookies: false },
 	// Every trace locally, 10% in production.
 	tracesSampleRate: isProduction ? 0.1 : 1.0,
 	initialScope: {
