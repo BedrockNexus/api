@@ -119,8 +119,7 @@ address. Store the `id`: slugs can be edited. An item only exists under its own
 section, so a resource pack's ID under `/addons` answers `404`.
 
 Lists take `limit` (1-48, default 24), `cursor`, `q` and `sort`, and filters such
-as `category` can be repeated to match any of several values. Plugin and mod
-endpoints answer `404` while that section is switched off in the Hub's settings.
+as `category` can be repeated to match any of several values.
 
 ```json
 {

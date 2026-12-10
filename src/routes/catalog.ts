@@ -120,7 +120,6 @@ const QUERIES = {
 	contentReleases: 'functions/projects/versions:listPublic',
 	contentReviewStats: 'functions/projects/reviews:getStats',
 	contentReviews: 'functions/projects/reviews:list',
-	features: 'functions/site/settings:getFeatures',
 	gameVersions: 'functions/site/gameVersions:listActive',
 	latestReleases: 'functions/site/releases:latest',
 	modLoaders: 'functions/plugins/loaders:list',
@@ -615,29 +614,6 @@ export function createCatalogRoutes(options: {
 			},
 		)
 	}
-
-	// Plugins and mods can each be switched off site-wide; Hub hides their
-	// pages then.
-	const requireSection =
-		(flag: 'pluginsEnabled' | 'modsEnabled', label: string) =>
-		async (_c: Context, next: () => Promise<void>) => {
-			const features = await runQuery<{
-				pluginsEnabled?: boolean
-				modsEnabled?: boolean
-			}>(QUERIES.features)
-			if (features[flag] !== true) {
-				throw new CatalogError(404, 'NOT_FOUND', `${label} are not available`)
-			}
-			await next()
-		}
-	const requirePluginsEnabled = requireSection('pluginsEnabled', 'Plugins')
-	const requireModsEnabled = requireSection('modsEnabled', 'Mods')
-	// Also matches `/plugins` itself.
-	app.use('/plugins/*', requirePluginsEnabled)
-	app.use('/plugin-categories', requirePluginsEnabled)
-	app.use('/mods/*', requireModsEnabled)
-	app.use('/mod-categories', requireModsEnabled)
-	app.use('/mod-loaders', requireModsEnabled)
 
 	// Plugins and mods share Hub's queries; each is found only in its section.
 	async function getPlugin(

@@ -219,7 +219,6 @@ const BROWSE_CONTENT = 'functions/projects/listing:browse'
 const BROWSE_PLUGINS = 'functions/plugins/catalog:explore'
 const BROWSE_SERVERS = 'functions/servers/listing:browse'
 const CONTENT_CATEGORIES = 'functions/projects/categories:list'
-const FEATURES = 'functions/site/settings:getFeatures'
 const GET_CONTENT = 'functions/projects/projects:getPublishedBySlug'
 const GET_PLUGIN = 'functions/plugins/catalog:getProject'
 const GET_SERVER = 'functions/servers/servers:getPublishedBySlug'
@@ -228,9 +227,6 @@ const LIST_RELEASES = 'functions/projects/versions:listPublic'
 const PLUGIN_CATEGORIES = 'functions/plugins/categories:list'
 const RELEASE_BY_VERSION = 'functions/projects/versions:getPublicByVersion'
 const SERVER_CATEGORIES = 'functions/servers/categories:list'
-
-const PLUGINS_ON = { [FEATURES]: { pluginsEnabled: true } }
-const MODS_ON = { [FEATURES]: { modsEnabled: true } }
 
 interface Call {
 	args: Record<string, unknown>
@@ -557,13 +553,12 @@ const mod = { ...plugin, project: modCard, versions: [modVersion] }
 describe('catalog /mods', () => {
 	test('lists mods with their loader and where they run', async () => {
 		const { app, calls } = createRoutes({
-			...MODS_ON,
 			[BROWSE_PLUGINS]: page([modCard]),
 		})
 
 		const { body } = await getJson(app, '/mods?runsOn=server')
 
-		expect(calls[1].args).toEqual({
+		expect(calls[0].args).toEqual({
 			kind: 'mods',
 			paginationOpts: { cursor: null, numItems: 24 },
 			sort: 'latest',
@@ -585,7 +580,6 @@ describe('catalog /mods', () => {
 
 	test('keeps mods and plugins in their own sections', async () => {
 		const { app } = createRoutes({
-			[FEATURES]: { modsEnabled: true, pluginsEnabled: true },
 			[GET_PLUGIN]: mod,
 		})
 
@@ -593,15 +587,8 @@ describe('catalog /mods', () => {
 		expect((await app.request('/mods/p_mod')).status).toBe(200)
 	})
 
-	test('is hidden while the Mods switch is off', async () => {
-		const { app } = createRoutes({ ...PLUGINS_ON })
-
-		expect((await app.request('/mods')).status).toBe(404)
-		expect((await app.request('/mod-loaders')).status).toBe(404)
-	})
-
 	test('lists each target build with its own download', async () => {
-		const { app } = createRoutes({ ...MODS_ON, [GET_PLUGIN]: mod })
+		const { app } = createRoutes({ [GET_PLUGIN]: mod })
 
 		const { body } = await getJson(app, '/mods/sit/releases/latest')
 
@@ -632,7 +619,7 @@ describe('catalog /mods', () => {
 	test('passes the target to the download', async () => {
 		const mutations: Call[] = []
 		const { app } = createRoutes(
-			{ ...MODS_ON, [GET_PLUGIN]: mod },
+			{ [GET_PLUGIN]: mod },
 			{
 				downloadSecret: 'server-only-secret',
 				clientKey: () => 'a'.repeat(64),
@@ -663,7 +650,6 @@ describe('catalog /mods', () => {
 
 	test('lists mod loaders', async () => {
 		const { app } = createRoutes({
-			...MODS_ON,
 			'functions/plugins/loaders:list': [
 				{
 					description: 'Mod loader',
@@ -696,13 +682,12 @@ describe('catalog /mods', () => {
 describe('catalog /plugins', () => {
 	test('lists plugins by their stable public ID', async () => {
 		const { app, calls } = createRoutes({
-			...PLUGINS_ON,
 			[BROWSE_PLUGINS]: page([pluginCard], 'next', false),
 		})
 
 		const { body } = await getJson(app, '/plugins')
 
-		expect(calls[1].args).toEqual({
+		expect(calls[0].args).toEqual({
 			paginationOpts: { cursor: null, numItems: 24 },
 			sort: 'latest',
 		})
@@ -734,7 +719,6 @@ describe('catalog /plugins', () => {
 	test('still reads the server software from an older Hub', async () => {
 		const { platform: _platform, ...older } = pluginCard
 		const { app } = createRoutes({
-			...PLUGINS_ON,
 			[BROWSE_PLUGINS]: page([
 				{ ...older, software: { name: 'PocketMine-MP', slug: 'pocketmine' } },
 			]),
@@ -750,7 +734,6 @@ describe('catalog /plugins', () => {
 
 	test('passes filters to Hub', async () => {
 		const { app, calls } = createRoutes({
-			...PLUGINS_ON,
 			[BROWSE_PLUGINS]: page([]),
 			[PLUGIN_CATEGORIES]: [{ _id: 'c', name: 'Economy', slug: 'economy' }],
 		})
@@ -770,7 +753,7 @@ describe('catalog /plugins', () => {
 	})
 
 	test('rejects an unknown category and sort', async () => {
-		const { app } = createRoutes({ ...PLUGINS_ON, [PLUGIN_CATEGORIES]: [] })
+		const { app } = createRoutes({ [PLUGIN_CATEGORIES]: [] })
 
 		expect((await getJson(app, '/plugins?category=x')).response.status).toBe(
 			400,
@@ -781,7 +764,7 @@ describe('catalog /plugins', () => {
 	})
 
 	test('returns plugin detail with its repository', async () => {
-		const { app } = createRoutes({ ...PLUGINS_ON, [GET_PLUGIN]: plugin })
+		const { app } = createRoutes({ [GET_PLUGIN]: plugin })
 
 		const { body } = await getJson(app, '/plugins/p_abc')
 
@@ -798,7 +781,7 @@ describe('catalog /plugins', () => {
 	})
 
 	test('lists releases with checksums and build details', async () => {
-		const { app } = createRoutes({ ...PLUGINS_ON, [GET_PLUGIN]: plugin })
+		const { app } = createRoutes({ [GET_PLUGIN]: plugin })
 
 		const { body } = await getJson(app, '/plugins/economy/releases')
 
@@ -820,7 +803,7 @@ describe('catalog /plugins', () => {
 	})
 
 	test('reports a version with no published file as not downloadable', async () => {
-		const { app } = createRoutes({ ...PLUGINS_ON, [GET_PLUGIN]: plugin })
+		const { app } = createRoutes({ [GET_PLUGIN]: plugin })
 
 		const { body } = await getJson(app, '/plugins/economy/releases/v1.0.0')
 
@@ -834,7 +817,7 @@ describe('catalog /plugins', () => {
 	})
 
 	test('finds the latest release and any by display or normalized version', async () => {
-		const { app } = createRoutes({ ...PLUGINS_ON, [GET_PLUGIN]: plugin })
+		const { app } = createRoutes({ [GET_PLUGIN]: plugin })
 
 		for (const version of ['latest', 'v1.1.0', '1.1.0']) {
 			const { body } = await getJson(
@@ -846,9 +829,8 @@ describe('catalog /plugins', () => {
 	})
 
 	test('answers 404 for a missing plugin, release or latest release', async () => {
-		const missing = createRoutes({ ...PLUGINS_ON, [GET_PLUGIN]: null })
+		const missing = createRoutes({ [GET_PLUGIN]: null })
 		const noReleases = createRoutes({
-			...PLUGINS_ON,
 			[GET_PLUGIN]: {
 				...plugin,
 				project: { ...pluginCard, latestVersion: null },
@@ -866,26 +848,6 @@ describe('catalog /plugins', () => {
 				.status,
 		).toBe(404)
 	})
-
-	test.each([{ pluginsEnabled: false }, {}])(
-		'hides everything when the registry is off: %j',
-		async (features) => {
-			const { app, calls } = createRoutes({ [FEATURES]: features })
-
-			for (const url of [
-				'/plugins',
-				'/plugins/economy',
-				'/plugins/economy/releases',
-				'/plugins/economy/releases/latest',
-				'/plugin-categories',
-			]) {
-				const { body, response } = await getJson(app, url)
-				expect(response.status).toBe(404)
-				expect(body.error.code).toBe('NOT_FOUND')
-			}
-			expect(calls.every((call) => call.path === FEATURES)).toBe(true)
-		},
-	)
 })
 
 describe('catalog /servers', () => {
@@ -1019,7 +981,6 @@ describe('catalog filter values', () => {
 
 	test('serves plugin and server categories, software and game versions', async () => {
 		const { app } = createRoutes({
-			...PLUGINS_ON,
 			[PLUGIN_CATEGORIES]: [{ _id: 'c', name: 'Economy', slug: 'economy' }],
 			[SERVER_CATEGORIES]: [{ _id: 'gm1', name: 'SMP', slug: 'smp' }],
 			'functions/servers/software:listEnabled': [
@@ -1324,7 +1285,6 @@ describe('catalog /updates', () => {
 describe('catalog privacy', () => {
 	test('never returns a private field from any endpoint', async () => {
 		const { app } = createRoutes({
-			...PLUGINS_ON,
 			[BROWSE_CONTENT]: page([addon]),
 			[BROWSE_PLUGINS]: page([pluginCard]),
 			[BROWSE_SERVERS]: page([server]),
@@ -1600,7 +1560,6 @@ describe('catalog download redirects', () => {
 		const mutations: Call[] = []
 		const { app, calls } = createRoutes(
 			{
-				...PLUGINS_ON,
 				[GET_CONTENT]: addon,
 				[GET_PLUGIN]: plugin,
 				[LATEST_RELEASE]: contentRelease,
