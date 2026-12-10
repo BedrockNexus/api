@@ -681,7 +681,9 @@ export function createCatalogRoutes(options: {
 		const result = await browse<PluginCardDoc>(
 			QUERIES.pluginBrowse,
 			pagination,
-			{ ...args, categorySlugs, kind: 'plugins' },
+			// No `kind`: Hub lists plugins by default, and older Hub versions
+			// reject the argument.
+			{ ...args, categorySlugs },
 		)
 		c.header('Cache-Control', CONTENT_CACHE)
 		return c.json(toPage(result, (plugin) => toPluginSummary(plugin, hubUrl)))

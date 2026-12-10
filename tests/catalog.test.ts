@@ -703,7 +703,6 @@ describe('catalog /plugins', () => {
 		const { body } = await getJson(app, '/plugins')
 
 		expect(calls[1].args).toEqual({
-			kind: 'plugins',
 			paginationOpts: { cursor: null, numItems: 24 },
 			sort: 'latest',
 		})
@@ -763,7 +762,6 @@ describe('catalog /plugins', () => {
 
 		expect(calls.at(-1)?.args).toEqual({
 			categorySlugs: ['economy'],
-			kind: 'plugins',
 			paginationOpts: { cursor: null, numItems: 5 },
 			search: 'money',
 			softwareSlugs: ['pocketmine', 'nukkit'],
