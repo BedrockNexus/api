@@ -119,7 +119,14 @@ const pluginCard = {
 	ratingAverage: 4.5,
 	ratingCount: 2,
 	slug: 'economy',
-	software: { name: 'PocketMine-MP', secretField: SECRET, slug: 'pocketmine' },
+	kind: 'plugins',
+	platform: {
+		name: 'PocketMine-MP',
+		secretField: SECRET,
+		slug: 'pocketmine',
+		type: 'software',
+	},
+	modTargets: [],
 	summary: 'Short text',
 	updatedAt: 1_700_000_000_000,
 }
@@ -140,6 +147,33 @@ const pluginVersion = {
 		verifiedBuild: true,
 	},
 	version: 'v1.1.0',
+}
+// A LeviLamina mod with a game and a server build.
+const modCard = {
+	...pluginCard,
+	kind: 'mods',
+	modTargets: ['client', 'server'],
+	name: 'Sit',
+	platform: {
+		name: 'LeviLamina',
+		secretField: SECRET,
+		slug: 'levilamina',
+		type: 'loader',
+		websiteUrl: 'https://levimc.org',
+	},
+	publicId: 'p_mod',
+	slug: 'sit',
+}
+const modVersion = {
+	...pluginVersion,
+	release: {
+		...pluginVersion.release,
+		asset: { name: 'Sit-client.zip', sha256: 'c1', size: 30 },
+		files: [
+			{ name: 'Sit-client.zip', sha256: 'c1', size: 30, target: 'client' },
+			{ name: 'Sit-server.zip', sha256: 's1', size: 31, target: 'server' },
+		],
+	},
 }
 const plugin = {
 	description: 'Long text',
@@ -196,6 +230,7 @@ const RELEASE_BY_VERSION = 'functions/projects/versions:getPublicByVersion'
 const SERVER_CATEGORIES = 'functions/servers/categories:list'
 
 const PLUGINS_ON = { [FEATURES]: { pluginsEnabled: true } }
+const MODS_ON = { [FEATURES]: { modsEnabled: true } }
 
 interface Call {
 	args: Record<string, unknown>
@@ -517,6 +552,147 @@ describe('add-on and resource pack filters', () => {
 	})
 })
 
+const mod = { ...plugin, project: modCard, versions: [modVersion] }
+
+describe('catalog /mods', () => {
+	test('lists mods with their loader and where they run', async () => {
+		const { app, calls } = createRoutes({
+			...MODS_ON,
+			[BROWSE_PLUGINS]: page([modCard]),
+		})
+
+		const { body } = await getJson(app, '/mods?runsOn=server')
+
+		expect(calls[1].args).toEqual({
+			kind: 'mods',
+			paginationOpts: { cursor: null, numItems: 24 },
+			sort: 'latest',
+			targets: ['server'],
+		})
+		expect(body.data[0]).toMatchObject({
+			id: 'p_mod',
+			loader: {
+				name: 'LeviLamina',
+				slug: 'levilamina',
+				websiteUrl: 'https://levimc.org',
+			},
+			runsOn: ['client', 'server'],
+			url: `${HUB_URL}/mods/p_mod`,
+		})
+		expect(body.data[0]).not.toHaveProperty('software')
+		expect((await getJson(app, '/mods?runsOn=phone')).response.status).toBe(400)
+	})
+
+	test('keeps mods and plugins in their own sections', async () => {
+		const { app } = createRoutes({
+			[FEATURES]: { modsEnabled: true, pluginsEnabled: true },
+			[GET_PLUGIN]: mod,
+		})
+
+		expect((await app.request('/plugins/p_mod')).status).toBe(404)
+		expect((await app.request('/mods/p_mod')).status).toBe(200)
+	})
+
+	test('is hidden while the Mods switch is off', async () => {
+		const { app } = createRoutes({ ...PLUGINS_ON })
+
+		expect((await app.request('/mods')).status).toBe(404)
+		expect((await app.request('/mod-loaders')).status).toBe(404)
+	})
+
+	test('lists each target build with its own download', async () => {
+		const { app } = createRoutes({ ...MODS_ON, [GET_PLUGIN]: mod })
+
+		const { body } = await getJson(app, '/mods/sit/releases/latest')
+
+		const base =
+			'https://api.bedrocknexus.com/v1/mods/p_mod/releases/1.1.0/download'
+		expect(body.data).toMatchObject({
+			downloadUrl: base,
+			fileName: 'Sit-client.zip',
+			files: [
+				{
+					downloadUrl: `${base}?target=client`,
+					fileName: 'Sit-client.zip',
+					fileSize: 30,
+					sha256: 'c1',
+					target: 'client',
+				},
+				{
+					downloadUrl: `${base}?target=server`,
+					fileName: 'Sit-server.zip',
+					fileSize: 31,
+					sha256: 's1',
+					target: 'server',
+				},
+			],
+		})
+	})
+
+	test('passes the target to the download', async () => {
+		const mutations: Call[] = []
+		const { app } = createRoutes(
+			{ ...MODS_ON, [GET_PLUGIN]: mod },
+			{
+				downloadSecret: 'server-only-secret',
+				clientKey: () => 'a'.repeat(64),
+				mutation: async <Result>(
+					path: string,
+					args: Record<string, unknown> = {},
+				) => {
+					mutations.push({ path, args })
+					return { url: 'https://cdn.example/sit' } as Result
+				},
+			},
+		)
+
+		expect(
+			(await app.request('/mods/p_mod/releases/1.1.0/download?target=server'))
+				.status,
+		).toBe(307)
+		expect(mutations[0]?.args).toMatchObject({
+			projectSlug: 'p_mod',
+			target: 'server',
+			version: '1.1.0',
+		})
+		expect(
+			(await app.request('/mods/p_mod/releases/1.1.0/download?target=x'))
+				.status,
+		).toBe(400)
+	})
+
+	test('lists mod loaders', async () => {
+		const { app } = createRoutes({
+			...MODS_ON,
+			'functions/plugins/loaders:list': [
+				{
+					description: 'Mod loader',
+					modCount: 3,
+					name: 'LeviLamina',
+					secretField: SECRET,
+					slug: 'levilamina',
+					targets: ['client', 'server'],
+					websiteUrl: 'https://levimc.org',
+				},
+			],
+		})
+
+		const { body } = await getJson(app, '/mod-loaders')
+
+		expect(body.data).toEqual([
+			{
+				description: 'Mod loader',
+				modCount: 3,
+				name: 'LeviLamina',
+				repositoryUrl: null,
+				slug: 'levilamina',
+				targets: ['client', 'server'],
+				websiteUrl: 'https://levimc.org',
+			},
+		])
+	})
+})
+
 describe('catalog /plugins', () => {
 	test('lists plugins by their stable public ID', async () => {
 		const { app, calls } = createRoutes({
@@ -527,6 +703,7 @@ describe('catalog /plugins', () => {
 		const { body } = await getJson(app, '/plugins')
 
 		expect(calls[1].args).toEqual({
+			kind: 'plugins',
 			paginationOpts: { cursor: null, numItems: 24 },
 			sort: 'latest',
 		})
@@ -569,6 +746,7 @@ describe('catalog /plugins', () => {
 
 		expect(calls.at(-1)?.args).toEqual({
 			categorySlugs: ['economy'],
+			kind: 'plugins',
 			paginationOpts: { cursor: null, numItems: 5 },
 			search: 'money',
 			softwareSlugs: ['pocketmine', 'nukkit'],
@@ -907,6 +1085,46 @@ describe('catalog /updates', () => {
 			method: 'POST',
 		})
 	}
+
+	test('gives a mod update a download per target', async () => {
+		const { app } = createRoutes({
+			[LATEST]: [
+				{
+					id: 'p_mod',
+					release: {
+						...release,
+						files: [
+							{
+								downloadPath: '/plugins/p_mod/download/1.1.0?target=server',
+								fileName: 'Sit-server.zip',
+								fileSize: 31,
+								sha256: 's1',
+								target: 'server',
+							},
+						],
+					},
+					slug: 'sit',
+				},
+			],
+		})
+
+		const response = await post(app, {
+			items: [{ id: 'p_mod', section: 'mods', version: 'v1.0.0' }],
+		})
+		// biome-ignore lint/suspicious/noExplicitAny: assertions read the response shape.
+		const body = (await response.json()) as any
+
+		expect(body.data[0].release.files).toEqual([
+			{
+				downloadUrl:
+					'https://api.bedrocknexus.com/v1/mods/p_mod/releases/v1.1.0/download?target=server',
+				fileName: 'Sit-server.zip',
+				fileSize: 31,
+				sha256: 's1',
+				target: 'server',
+			},
+		])
+	})
 
 	test('reports each item in request order with one Hub query', async () => {
 		const { app, calls } = createRoutes({

@@ -122,10 +122,23 @@ export interface PluginCardDoc {
 	ratingAverage?: number
 	ratingCount?: number
 	slug: string
-	software: { name: string; slug: string }
+	// The section on Hub: /plugins or /mods.
+	kind?: 'plugins' | 'mods'
+	// A plugin's server software, or a mod's mod loader.
+	platform: {
+		type: 'software' | 'loader'
+		slug: string
+		name: string
+		websiteUrl?: string
+	}
+	// Mods: where the latest version runs.
+	modTargets?: ModTarget[]
 	summary: string
 	updatedAt?: number
 }
+
+/** Where a mod build runs: the game (client) or Bedrock Dedicated Server. */
+export type ModTarget = 'client' | 'server'
 
 export interface PluginVersionDoc {
 	changelog?: string
@@ -134,6 +147,8 @@ export interface PluginVersionDoc {
 	publishedAt?: number
 	release?: {
 		asset?: { name: string; sha256?: string; size: number } | null
+		// Mods: the game and server builds.
+		files?: { name: string; sha256: string; size: number; target: ModTarget }[]
 		build?: { logsUrl?: string } | null
 		commitSha?: string
 		githubReleaseUrl?: string
@@ -219,6 +234,14 @@ export type LatestReleaseDoc = {
 		publishedAt: number | null
 		sha256: string | null
 		version: string
+		// Mods: each target's build.
+		files?: {
+			downloadPath: string
+			fileName: string
+			fileSize: number
+			sha256: string
+			target: ModTarget
+		}[]
 	} | null
 	slug: string
 } | null
@@ -422,8 +445,8 @@ export function toPluginSummary(plugin: PluginCardDoc, hubUrl: string) {
 		publishedAt: toTimestamp(plugin.publishedAt),
 		slug: plugin.slug,
 		software: {
-			name: plugin.software.name,
-			slug: plugin.software.slug,
+			name: plugin.platform.name,
+			slug: plugin.platform.slug,
 		},
 		stats: {
 			averageRating: plugin.ratingAverage ?? 0,
@@ -482,6 +505,51 @@ export function toPluginRelease(
 		sha256: asset?.sha256 ?? null,
 		verifiedBuild: release?.verifiedBuild ?? false,
 		version: version.version,
+	}
+}
+
+/** A mod: like a plugin, but for a mod loader, with where it runs. */
+export function toModSummary(mod: PluginCardDoc, hubUrl: string) {
+	const { software: _software, ...summary } = toPluginSummary(mod, hubUrl)
+	return {
+		...summary,
+		loader: {
+			name: mod.platform.name,
+			slug: mod.platform.slug,
+			websiteUrl: mod.platform.websiteUrl ?? null,
+		},
+		runsOn: mod.modTargets ?? [],
+		url: hubUrlFor(hubUrl, `/mods/${mod.publicId}`),
+	}
+}
+
+export function toModDetail(mod: PluginDoc, hubUrl: string) {
+	const { software: _software, ...detail } = toPluginDetail(mod, hubUrl)
+	return { ...detail, ...toModSummary(mod.project, hubUrl) }
+}
+
+/**
+ * A mod release: its game and server builds are separate files, each with
+ * its own download. The top-level file is the first one, the game build when
+ * there is one.
+ */
+export function toModRelease(
+	publicId: string,
+	version: PluginVersionDoc,
+	apiUrl: string,
+) {
+	const base = toPluginRelease(publicId, version, apiUrl)
+	const downloadPath = `/v1/mods/${encodeURIComponent(publicId)}/releases/${encodeURIComponent(version.normalizedVersion)}/download`
+	return {
+		...base,
+		downloadUrl: base.downloadUrl ? hubUrlFor(apiUrl, downloadPath) : null,
+		files: (version.release?.files ?? []).map((file) => ({
+			downloadUrl: hubUrlFor(apiUrl, `${downloadPath}?target=${file.target}`),
+			fileName: file.name,
+			fileSize: file.size,
+			sha256: file.sha256,
+			target: file.target,
+		})),
 	}
 }
 
@@ -590,6 +658,20 @@ export function toUpdateView(
 							: toTimestamp(release.publishedAt),
 					sha256: release.sha256,
 					version: release.version,
+					...(release.files
+						? {
+								files: release.files.map((file) => ({
+									downloadUrl: hubUrlFor(
+										apiUrl,
+										`/v1/${item.section}/${encodeURIComponent(latest?.id ?? item.id)}/releases/${encodeURIComponent(release.version)}/download?target=${file.target}`,
+									),
+									fileName: file.fileName,
+									fileSize: file.fileSize,
+									sha256: file.sha256,
+									target: file.target,
+								})),
+							}
+						: {}),
 				}
 			: null,
 		section: item.section,

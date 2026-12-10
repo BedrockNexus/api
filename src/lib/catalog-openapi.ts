@@ -16,7 +16,8 @@ const CONTENT_SORTS = [
 	'rating',
 	'saved',
 ]
-const UPDATE_SECTIONS = ['addons', 'resource-packs', 'plugins']
+const UPDATE_SECTIONS = ['addons', 'resource-packs', 'plugins', 'mods']
+const MOD_TARGETS = ['client', 'server']
 const RESOLUTIONS = [
 	'8x',
 	'16x',
@@ -27,6 +28,17 @@ const RESOLUTIONS = [
 	'512x',
 	'custom',
 ]
+
+/** Adds properties that are not always present. */
+function withOptional(schema: Schema, properties: Record<string, Schema>) {
+	return {
+		...schema,
+		properties: {
+			...(schema.properties as Record<string, Schema>),
+			...properties,
+		},
+	}
+}
 
 function ref(name: string): Schema {
 	return { $ref: `#/components/schemas/${name}` }
@@ -136,13 +148,13 @@ function get(
 	}
 }
 
-function downloadRoute() {
+function downloadRoute(extraParameters: Schema[] = []) {
 	return {
 		get: {
 			summary: 'Issue a fresh download redirect',
 			description:
 				'Rechecks public availability and counts at most once per requester per release per day. A redirect is not proof of completed transfer. Responses are never cached. HEAD is rejected without counting.',
-			parameters: [contentReference, versionPath],
+			parameters: [contentReference, versionPath, ...extraParameters],
 			responses: {
 				'307': {
 					description: 'Temporary redirect to the release file',
@@ -323,6 +335,32 @@ const pluginSummaryProperties = {
 	url: { description: 'Page on BedrockNexus.', type: 'string' },
 }
 
+const { software: _software, ...pluginSharedProperties } =
+	pluginSummaryProperties
+
+const modSummaryProperties = {
+	...pluginSharedProperties,
+	loader: object({
+		name: string,
+		slug: string,
+		websiteUrl: nullableString,
+	}),
+	runsOn: {
+		description:
+			'Where the newest version runs: `client` (the game) and/or `server` (Bedrock Dedicated Server). Each is its own build.',
+		items: { enum: MOD_TARGETS, type: 'string' },
+		type: 'array',
+	},
+}
+
+const modFileSchema = object({
+	downloadUrl: string,
+	fileName: string,
+	fileSize: integer,
+	sha256: string,
+	target: { enum: MOD_TARGETS, type: 'string' },
+})
+
 const releaseProperties = {
 	changelog: { description: 'Markdown.', type: 'string' },
 	downloadUrl: {
@@ -445,11 +483,20 @@ export const catalogOpenApiDocument = {
 					description: 'The newest public release, if any.',
 					oneOf: [
 						{ type: 'null' },
-						object({
-							...releaseProperties,
-							...compatibilityProperties,
-							dependencies: arrayOf(ref('Dependency')),
-						}),
+						withOptional(
+							object({
+								...releaseProperties,
+								...compatibilityProperties,
+								dependencies: arrayOf(ref('Dependency')),
+							}),
+							{
+								files: {
+									...arrayOf(ref('ModFile')),
+									description:
+										'Mods only: the game and server builds. Download the one for where the mod runs.',
+								},
+							},
+						),
 					],
 				},
 				section: { enum: UPDATE_SECTIONS, type: 'string' },
@@ -613,6 +660,46 @@ export const catalogOpenApiDocument = {
 				},
 			}),
 			PluginSummary: object(pluginSummaryProperties),
+			ModDetail: object({
+				...modSummaryProperties,
+				description: { description: 'Markdown.', type: 'string' },
+				licenseCustom: nullableString,
+				links: object(links),
+				repository: object({
+					defaultBranch: string,
+					fullName: string,
+					url: string,
+				}),
+			}),
+			ModFile: modFileSchema,
+			ModLoader: object({
+				description: string,
+				modCount: integer,
+				name: string,
+				repositoryUrl: nullableString,
+				slug: string,
+				targets: {
+					items: { enum: MOD_TARGETS, type: 'string' },
+					type: 'array',
+				},
+				websiteUrl: string,
+			}),
+			ModRelease: object({
+				...releaseProperties,
+				buildLogsUrl: nullableString,
+				commitSha: nullableString,
+				files: {
+					...arrayOf(ref('ModFile')),
+					description:
+						'The game (`client`) and server builds. The top-level file is the first of them.',
+				},
+				githubReleaseUrl: nullableString,
+				verifiedBuild: {
+					description: 'Built by the unmodified managed workflow.',
+					type: 'boolean',
+				},
+			}),
+			ModSummary: object(modSummaryProperties),
 			ResourcePackDetail: object({
 				...contentSummaryProperties,
 				...contentDetailProperties,
@@ -677,6 +764,61 @@ export const catalogOpenApiDocument = {
 			listOf(ref('GameVersion')),
 		),
 		'/v1/openapi.json': get('This document', { type: 'object' }, [], ['429']),
+		'/v1/mod-categories': get(
+			'Mod categories',
+			listOf(ref('Category')),
+			[],
+			ITEM_ERRORS,
+		),
+		'/v1/mod-loaders': get(
+			'Mod loaders mods are published for',
+			listOf(ref('ModLoader')),
+			[],
+			ITEM_ERRORS,
+		),
+		'/v1/mods': get(
+			'Search and browse published mods',
+			pageOf(ref('ModSummary')),
+			[
+				...listParameters,
+				enumeration('sort', 'Defaults to latest.', ['latest', 'rating']),
+				repeatable(
+					'category',
+					'Category slug. Results filtered this way, or by runsOn, are not paginated and stop at `limit`.',
+				),
+				repeatable(
+					'runsOn',
+					'Where the mod runs: `client` (the game) or `server`.',
+					MOD_TARGETS,
+				),
+			],
+			['400', '404', '429', '503'],
+		),
+		'/v1/mods/{reference}': get(
+			'A published mod',
+			dataOf(ref('ModDetail')),
+			[contentReference],
+			ITEM_ERRORS,
+		),
+		'/v1/mods/{reference}/releases/{version}/download': downloadRoute([
+			enumeration(
+				'target',
+				'The game (`client`) or `server` build. Defaults to the first file, the game build when there is one.',
+				MOD_TARGETS,
+			),
+		]),
+		'/v1/mods/{reference}/releases': get(
+			"A mod's published releases, newest first (at most 50)",
+			listOf(ref('ModRelease')),
+			[contentReference],
+			ITEM_ERRORS,
+		),
+		'/v1/mods/{reference}/releases/{version}': get(
+			'One published release of a mod',
+			dataOf(ref('ModRelease')),
+			[contentReference, versionPath],
+			ITEM_ERRORS,
+		),
 		'/v1/plugin-categories': get(
 			'Plugin categories',
 			listOf(ref('Category')),

@@ -85,8 +85,8 @@ Public catalog data and download redirects for launchers, bots and community
 sites. No caller key is needed; accepted download requests update official Convex
 counts. The full contract is served at `GET /v1/openapi.json`.
 
-The API follows the site's sections. `/addons`, `/resource-packs` and `/plugins`
-each have these endpoints:
+The API follows the site's sections. `/addons`, `/resource-packs`, `/plugins` and
+`/mods` each have these endpoints:
 
 | Endpoint | Returns |
 |---|---|
@@ -106,6 +106,8 @@ The rest cover servers and the values you can filter by:
 | `GET /v1/addon-categories` | Add-on categories |
 | `GET /v1/resource-pack-categories` | Resource pack categories |
 | `GET /v1/plugin-categories` | Plugin categories |
+| `GET /v1/mod-categories` | Mod categories |
+| `GET /v1/mod-loaders` | Mod loaders, such as LeviLamina |
 | `GET /v1/server-categories` | Server gamemodes |
 | `GET /v1/server-software` | Software owners can declare |
 | `GET /v1/game-versions` | Minecraft versions shown in pickers |
@@ -117,8 +119,8 @@ address. Store the `id`: slugs can be edited. An item only exists under its own
 section, so a resource pack's ID under `/addons` answers `404`.
 
 Lists take `limit` (1-48, default 24), `cursor`, `q` and `sort`, and filters such
-as `category` can be repeated to match any of several values. Plugin endpoints
-answer `404` while the plugin registry is switched off in the Hub's settings.
+as `category` can be repeated to match any of several values. Plugin and mod
+endpoints answer `404` while that section is switched off in the Hub's settings.
 
 ```json
 {
@@ -132,7 +134,12 @@ answer `404` while the plugin registry is switched off in the Hub's settings.
 - Timestamps are ISO 8601 in UTC, and missing optional values are `null`.
 - Errors look like `{ "error": { "code": "NOT_FOUND", "message": "..." } }`.
 - Plugin lists filtered by `category`, or by more than one `software`, are not
-  paginated and stop at `limit`.
+  paginated and stop at `limit`. So are mod lists filtered by `category` or
+  `runsOn`.
+- A mod has a `loader` instead of `software`, and `runsOn`: `client` (the game)
+  and/or `server`. These are separate builds, so each mod release lists its
+  `files`, one per target, each with its own `downloadUrl` (`?target=client` or
+  `?target=server`). The top-level file is the first of them.
 - Download through a release's `downloadUrl`. It points at this API, while Convex applies
   availability and counting rules; the API redirects to the file. Never store the redirect target.
   `downloadUrl` is `null` when a plugin version has no published file.

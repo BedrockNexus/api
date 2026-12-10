@@ -24,6 +24,9 @@ import {
 	toContentType,
 	toGalleryView,
 	toGameVersionView,
+	toModDetail,
+	toModRelease,
+	toModSummary,
 	toPackLookupView,
 	toPluginDetail,
 	toPluginRelease,
@@ -82,7 +85,8 @@ const SERVER_STATUSES = ['online', 'offline'] as const
 const REVIEW_SORTS = ['recent', 'rating'] as const
 const DEFAULT_REVIEW_COUNT = 20
 const MAX_REVIEW_COUNT = 50
-const UPDATE_SECTIONS = ['addons', 'resource-packs', 'plugins'] as const
+const UPDATE_SECTIONS = ['addons', 'resource-packs', 'plugins', 'mods'] as const
+const MOD_TARGETS = ['client', 'server'] as const
 const MAX_UPDATE_ITEMS = 100
 const MAX_UPDATE_BODY_BYTES = 64 * 1024
 const MAX_VERSION_LENGTH = 100
@@ -119,6 +123,7 @@ const QUERIES = {
 	features: 'functions/site/settings:getFeatures',
 	gameVersions: 'functions/site/gameVersions:listActive',
 	latestReleases: 'functions/site/releases:latest',
+	modLoaders: 'functions/plugins/loaders:list',
 	packLookup: 'functions/site/releases:lookupPacks',
 	pluginBrowse: 'functions/plugins/catalog:explore',
 	pluginCategories: 'functions/plugins/categories:list',
@@ -611,31 +616,50 @@ export function createCatalogRoutes(options: {
 		)
 	}
 
-	// The plugin registry can be switched off site-wide; Hub hides its pages then.
-	const requirePluginsEnabled = async (
-		_c: Context,
-		next: () => Promise<void>,
-	) => {
-		const features = await runQuery<{ pluginsEnabled?: boolean }>(
-			QUERIES.features,
-		)
-		if (features.pluginsEnabled !== true) {
-			throw new CatalogError(404, 'NOT_FOUND', 'Plugins are not available')
+	// Plugins and mods can each be switched off site-wide; Hub hides their
+	// pages then.
+	const requireSection =
+		(flag: 'pluginsEnabled' | 'modsEnabled', label: string) =>
+		async (_c: Context, next: () => Promise<void>) => {
+			const features = await runQuery<{
+				pluginsEnabled?: boolean
+				modsEnabled?: boolean
+			}>(QUERIES.features)
+			if (features[flag] !== true) {
+				throw new CatalogError(404, 'NOT_FOUND', `${label} are not available`)
+			}
+			await next()
 		}
-		await next()
-	}
+	const requirePluginsEnabled = requireSection('pluginsEnabled', 'Plugins')
+	const requireModsEnabled = requireSection('modsEnabled', 'Mods')
 	// Also matches `/plugins` itself.
 	app.use('/plugins/*', requirePluginsEnabled)
 	app.use('/plugin-categories', requirePluginsEnabled)
+	app.use('/mods/*', requireModsEnabled)
+	app.use('/mod-categories', requireModsEnabled)
+	app.use('/mod-loaders', requireModsEnabled)
 
-	async function getPlugin(reference: string) {
+	// Plugins and mods share Hub's queries; each is found only in its section.
+	async function getPlugin(
+		reference: string,
+		kind: 'plugins' | 'mods' = 'plugins',
+	) {
 		const plugin = await runQuery<PluginDoc | null>(QUERIES.pluginGet, {
 			slug: reference,
 		})
-		if (!plugin) {
-			throw notFound('Plugin')
+		if (!plugin || (plugin.project.kind ?? 'plugins') !== kind) {
+			throw notFound(kind === 'mods' ? 'Mod' : 'Plugin')
 		}
 		return plugin
+	}
+
+	function findVersion(plugin: PluginDoc, requested: string | undefined) {
+		const selected =
+			requested === 'latest' ? plugin.project.latestVersion?.version : requested
+		return plugin.versions.find(
+			(item) =>
+				item.version === selected || item.normalizedVersion === selected,
+		)
 	}
 
 	app.get('/plugins', async (c) => {
@@ -657,7 +681,7 @@ export function createCatalogRoutes(options: {
 		const result = await browse<PluginCardDoc>(
 			QUERIES.pluginBrowse,
 			pagination,
-			{ ...args, categorySlugs },
+			{ ...args, categorySlugs, kind: 'plugins' },
 		)
 		c.header('Cache-Control', CONTENT_CACHE)
 		return c.json(toPage(result, (plugin) => toPluginSummary(plugin, hubUrl)))
@@ -740,6 +764,118 @@ export function createCatalogRoutes(options: {
 			})
 		},
 	)
+
+	app.get('/mods', async (c) => {
+		const pagination = readPagination(c)
+		const categorySlugs = readValues(c, 'category')
+		const args = {
+			kind: 'mods',
+			search: readSearch(c),
+			sort: readEnum(c, 'sort', PLUGIN_SORTS) ?? 'latest',
+			// Mods that run on the game (client), the server, or either.
+			targets: readEnumValues(c, 'runsOn', MOD_TARGETS),
+		}
+		if (categorySlugs) {
+			resolveCategories(
+				await runQuery<CategoryDoc[]>(QUERIES.pluginCategories),
+				categorySlugs,
+			)
+		}
+		const result = await browse<PluginCardDoc>(
+			QUERIES.pluginBrowse,
+			pagination,
+			{ ...args, categorySlugs },
+		)
+		c.header('Cache-Control', CONTENT_CACHE)
+		return c.json(toPage(result, (mod) => toModSummary(mod, hubUrl)))
+	})
+
+	app.get('/mods/:reference', async (c) => {
+		const mod = await getPlugin(readReference(c, 'Mod'), 'mods')
+		c.header('Cache-Control', CONTENT_CACHE)
+		return c.json({ data: toModDetail(mod, hubUrl) })
+	})
+
+	app.get('/mods/:reference/releases', async (c) => {
+		const mod = await getPlugin(readReference(c, 'Mod'), 'mods')
+		c.header('Cache-Control', CONTENT_CACHE)
+		return c.json({
+			data: mod.versions.map((version) =>
+				toModRelease(mod.project.publicId, version, apiUrl),
+			),
+		})
+	})
+
+	app.get('/mods/:reference/releases/:version', async (c) => {
+		const mod = await getPlugin(readReference(c, 'Mod'), 'mods')
+		const version = findVersion(mod, c.req.param('version'))
+		if (!version) {
+			throw notFound('Release')
+		}
+		c.header('Cache-Control', CONTENT_CACHE)
+		return c.json({
+			data: toModRelease(mod.project.publicId, version, apiUrl),
+		})
+	})
+
+	// `?target=client|server` picks the game or server build; without it,
+	// the first file (the game build when there is one).
+	app.on(
+		['GET', 'HEAD'],
+		'/mods/:reference/releases/:version/download',
+		async (c) => {
+			if (c.req.method === 'HEAD')
+				return c.body(null, 405, { Allow: 'GET', 'Cache-Control': 'no-store' })
+			const target = readEnum(c, 'target', MOD_TARGETS)
+			const mod = await getPlugin(readReference(c, 'Mod'), 'mods')
+			const version = findVersion(mod, c.req.param('version'))
+			const release = version?.release
+			if (
+				!(version && release?.asset) ||
+				(target && !release.files?.some((file) => file.target === target))
+			)
+				throw notFound('Release')
+			return await download(c, 'functions/plugins/downloads:resolveAndRecord', {
+				projectSlug: mod.project.publicId,
+				version: version.normalizedVersion,
+				anonymousIdHash: options.clientKey?.(c.req.raw.headers),
+				redirectSecret: options.downloadSecret,
+				...(target ? { target } : {}),
+			})
+		},
+	)
+
+	app.get('/mod-categories', async (c) => {
+		const categories = await runQuery<CategoryDoc[]>(QUERIES.pluginCategories)
+		c.header('Cache-Control', TAXONOMY_CACHE)
+		return c.json({ data: categories.map(toCategoryView) })
+	})
+
+	app.get('/mod-loaders', async (c) => {
+		const loaders = await runQuery<
+			{
+				slug: string
+				name: string
+				description: string
+				websiteUrl: string
+				repositoryUrl?: string
+				targets: ('client' | 'server')[]
+				modCount: number
+			}[]
+		>(QUERIES.modLoaders)
+		c.header('Cache-Control', TAXONOMY_CACHE)
+		return c.json({
+			data: loaders.map((loader) => ({
+				description: loader.description,
+				modCount: loader.modCount,
+				name: loader.name,
+				repositoryUrl: loader.repositoryUrl ?? null,
+				slug: loader.slug,
+				targets: loader.targets,
+				websiteUrl: loader.websiteUrl,
+			})),
+		})
+	})
 
 	app.get('/servers', async (c) => {
 		const pagination = readPagination(c)
