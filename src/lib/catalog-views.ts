@@ -125,7 +125,7 @@ export interface PluginCardDoc {
 	// The section on Hub: /plugins or /mods.
 	kind?: 'plugins' | 'mods'
 	// A plugin's server software, or a mod's mod loader.
-	platform: {
+	platform?: {
 		type: 'software' | 'loader'
 		slug: string
 		name: string
@@ -133,6 +133,8 @@ export interface PluginCardDoc {
 	}
 	// Mods: where the latest version runs.
 	modTargets?: ModTarget[]
+	// What Hub returned before `platform`; read only while both versions run.
+	software?: { name: string; slug: string }
 	summary: string
 	updatedAt?: number
 }
@@ -432,6 +434,11 @@ function toPluginOwner({ creator, organization }: PluginCardDoc) {
 	return null
 }
 
+/** The server software or mod loader, from either Hub version. */
+function platformOf(plugin: PluginCardDoc) {
+	return plugin.platform ?? plugin.software ?? { name: '', slug: '' }
+}
+
 export function toPluginSummary(plugin: PluginCardDoc, hubUrl: string) {
 	return {
 		categories: (plugin.categories ?? []).map(toCategorySummary),
@@ -445,8 +452,8 @@ export function toPluginSummary(plugin: PluginCardDoc, hubUrl: string) {
 		publishedAt: toTimestamp(plugin.publishedAt),
 		slug: plugin.slug,
 		software: {
-			name: plugin.platform.name,
-			slug: plugin.platform.slug,
+			name: platformOf(plugin).name,
+			slug: platformOf(plugin).slug,
 		},
 		stats: {
 			averageRating: plugin.ratingAverage ?? 0,
@@ -514,9 +521,9 @@ export function toModSummary(mod: PluginCardDoc, hubUrl: string) {
 	return {
 		...summary,
 		loader: {
-			name: mod.platform.name,
-			slug: mod.platform.slug,
-			websiteUrl: mod.platform.websiteUrl ?? null,
+			name: platformOf(mod).name,
+			slug: platformOf(mod).slug,
+			websiteUrl: mod.platform?.websiteUrl ?? null,
 		},
 		runsOn: mod.modTargets ?? [],
 		url: hubUrlFor(hubUrl, `/mods/${mod.publicId}`),

@@ -732,6 +732,23 @@ describe('catalog /plugins', () => {
 		})
 	})
 
+	test('still reads the server software from an older Hub', async () => {
+		const { platform: _platform, ...older } = pluginCard
+		const { app } = createRoutes({
+			...PLUGINS_ON,
+			[BROWSE_PLUGINS]: page([
+				{ ...older, software: { name: 'PocketMine-MP', slug: 'pocketmine' } },
+			]),
+		})
+
+		const { body } = await getJson(app, '/plugins')
+
+		expect(body.data[0].software).toEqual({
+			name: 'PocketMine-MP',
+			slug: 'pocketmine',
+		})
+	})
+
 	test('passes filters to Hub', async () => {
 		const { app, calls } = createRoutes({
 			...PLUGINS_ON,
