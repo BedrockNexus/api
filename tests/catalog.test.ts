@@ -979,6 +979,22 @@ describe('catalog filter values', () => {
 		])
 	})
 
+	test('asks Hub for the mod set of categories', async () => {
+		const { app, calls } = createRoutes({
+			[PLUGIN_CATEGORIES]: [{ _id: 'm', name: 'Utility', slug: 'utility' }],
+		})
+
+		const { body } = await getJson(app, '/mod-categories')
+
+		expect(calls[0]).toEqual({
+			args: { kind: 'mods' },
+			path: PLUGIN_CATEGORIES,
+		})
+		expect(body.data).toEqual([
+			{ description: null, name: 'Utility', slug: 'utility' },
+		])
+	})
+
 	test('serves plugin and server categories, software and game versions', async () => {
 		const { app } = createRoutes({
 			[PLUGIN_CATEGORIES]: [{ _id: 'c', name: 'Economy', slug: 'economy' }],

@@ -824,7 +824,9 @@ export function createCatalogRoutes(options: {
 	)
 
 	app.get('/mod-categories', async (c) => {
-		const categories = await runQuery<CategoryDoc[]>(QUERIES.pluginCategories)
+		const categories = await runQuery<CategoryDoc[]>(QUERIES.pluginCategories, {
+			kind: 'mods',
+		})
 		c.header('Cache-Control', TAXONOMY_CACHE)
 		return c.json({ data: categories.map(toCategoryView) })
 	})
